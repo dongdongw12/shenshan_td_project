@@ -50,6 +50,8 @@ export interface RenderOptions {
   drawDecals?: (ctx: CanvasRenderingContext2D, toScreen: (x: number, y: number, z?: number) => Vec2, pxPerMeter: number) => void;
   /** 背景（远山等，屏幕固定）：画在天色之后、地面之前 */
   drawBackdrop?: (ctx: CanvasRenderingContext2D, w: number, h: number, nightAlpha: number) => void;
+  /** 光照层（夜色 + 灯火，见 lighting.ts）：画在全部物体之后、最上层之前 */
+  drawLighting?: (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
   /** 最上层（飘字、血条等），不参与排序 */
   drawOverlay?: (ctx: CanvasRenderingContext2D, toScreen: (x: number, y: number, z?: number) => Vec2, pxPerMeter: number) => void;
 }
@@ -148,6 +150,7 @@ export class IsoRenderer {
       }
       drawn++;
     }
+    if (opts.drawLighting) { ctx.globalAlpha = 1; opts.drawLighting(ctx, w, h); ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over"; }
     if (opts.drawOverlay) { ctx.globalAlpha = 1; opts.drawOverlay(ctx, toScreen, ppmScreen); }
     if (opts.paper) {
       if (this.paperSrc !== opts.paper) {

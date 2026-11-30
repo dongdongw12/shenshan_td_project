@@ -71,26 +71,31 @@ const NIGHT: Palette = {
 };
 
 /** 古旧绢本设色：矿物色褪色、整体偏暖黄（青绿 → 灰青绿，草地 → 橄榄赭，水 → 灰石青），夜晚少一点蓝紫 */
+/**
+ * 古旧绢本设色（v1.1 按参考视频重调）：白天是深一档的苔绿 / 橄榄绿草地、暖灰石板路、青碧溪水；
+ * 夜里不再是靛蓝，而是墨绿近黑——灯火照到的地方才透出暖色（光照层负责）。
+ */
 const AGED_DAY: Palette = {
-  grass: "#a3a273", grassLight: "#b4b288", grassDark: "#86865e",
-  dirt: "#c7ad82", dirtDark: "#9a7b52",
-  field: "#a2a768", fieldRow: "#6f7a45", ridge: "#a88a5e",
-  water: "#7e9aa0", waterLight: "#dcd9c4", waterDeep: "#5d7b85",
-  rock: "#9a988a", rockDark: "#6d6c62",
-  ink: "#2a1d13", inkAlpha: 0.55,
-  edge: "#4a4a33", sky: "#d9cba6",
-  peakTop: "#5e7a87", peakMid: "#6f8c6c", peakBase: "#a48460", moss: "#3b5244",
+  // v1.1b 翠绿：深山里的苔草、青碧溪水（用户 2026-11-30：更翠绿、更有深山感）
+  grass: "#6a9a4e", grassLight: "#82b05f", grassDark: "#4f7d3c",
+  dirt: "#b3a27c", dirtDark: "#86724f",
+  field: "#7ea24a", fieldRow: "#4f7430", ridge: "#968257",
+  water: "#4f8f85", waterLight: "#d2e2cf", waterDeep: "#336f68",
+  rock: "#7d8a74", rockDark: "#536150",
+  ink: "#1f1a10", inkAlpha: 0.55,
+  edge: "#1c3a1f", sky: "#c9cfae",
+  peakTop: "#4c7a72", peakMid: "#4f8752", peakBase: "#8a7d56", moss: "#1f4d30",
 };
 
 const AGED_NIGHT: Palette = {
-  grass: "#2a2d3c", grassLight: "#323546", grassDark: "#212433",
-  dirt: "#3b3a48", dirtDark: "#2b2a36",
-  field: "#283040", fieldRow: "#1c2232", ridge: "#3a3644",
-  water: "#25344e", waterLight: "#8396b4", waterDeep: "#1a2740",
-  rock: "#373b4a", rockDark: "#262a37",
-  ink: "#0d0b0c", inkAlpha: 0.6,
-  edge: "#0a0c14", sky: "#14161f",
-  peakTop: "#2f3c58", peakMid: "#273a40", peakBase: "#3c3640", moss: "#151c26",
+  grass: "#1d3520", grassLight: "#243f27", grassDark: "#152917",
+  dirt: "#37362a", dirtDark: "#27271d",
+  field: "#20381f", fieldRow: "#162a15", ridge: "#373424",
+  water: "#132f2e", waterLight: "#65a08f", waterDeep: "#0c2322",
+  rock: "#26352a", rockDark: "#1a271d",
+  ink: "#070b07", inkAlpha: 0.6,
+  edge: "#040904", sky: "#081009",
+  peakTop: "#213a30", peakMid: "#1a341f", peakBase: "#2c2c1f", moss: "#0c1a0e",
 };
 
 /** 画风主题：qinglv = 青绿重彩（原样）；aged = 古旧绢本设色（更“中国画”、更有历史感） */
@@ -100,7 +105,7 @@ const PALETTES: Record<ThemeId, { day: Palette; night: Palette }> = {
   aged: { day: AGED_DAY, night: AGED_NIGHT },
 };
 /** 渲染器的天色（白昼 / 夜晚），与地面主题配套 */
-export const THEME_SKY: Record<ThemeId, [string, string]> = { qinglv: ["#cdd8cf", "#0f1528"], aged: ["#d9cba6", "#14161f"] };
+export const THEME_SKY: Record<ThemeId, [string, string]> = { qinglv: ["#cdd8cf", "#0f1528"], aged: ["#c9cfae", "#081009"] };
 
 /** 可复现的伪随机（mulberry32） */
 function rng(seed: number): () => number {
@@ -259,6 +264,31 @@ export function paintGround(
   }
 
   function drawDirt(i: number, j: number) {
+    // v1.1 石板路：一格铺 5×5 块不规则碎石（缝里露土），每块左上亮、右下暗，细墨线勾边——夜里火把照上去像视频里的卵石道
+    const mix = (hex: string, to: number, k: number) => {
+      const v = parseInt(hex.slice(1), 16);
+      const ch = (x: number) => Math.round(x + (to - x) * k);
+      return `rgb(${ch((v >> 16) & 255)},${ch((v >> 8) & 255)},${ch(v & 255)})`;
+    };
+    const N = 5, cell = T / N;
+    for (let a = 0; a < N; a++) for (let c = 0; c < N; c++) {
+      if (R() < 0.08) continue; // 偶尔缺一块，露出土
+      const x0 = i * T + a * cell, y0 = j * T + c * cell;
+      const jit = () => (R() - 0.5) * cell * 0.22;
+      const ins = cell * (0.1 + 0.06 * R());
+      const pts = [S(x0 + ins + jit(), y0 + ins + jit()), S(x0 + cell - ins + jit(), y0 + ins + jit()), S(x0 + cell - ins + jit(), y0 + cell - ins + jit()), S(x0 + ins + jit(), y0 + cell - ins + jit())];
+      const tone = R();
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = mix(pal.dirt, 235, 0.05 + 0.12 * tone);
+      poly(pts); ctx.fill();
+      ctx.globalAlpha = pal.inkAlpha * 0.38;
+      ctx.strokeStyle = pal.ink; ctx.lineWidth = 0.7 * px; ctx.stroke();
+      // 顶边一道高光
+      ctx.globalAlpha = 0.25;
+      ctx.strokeStyle = mix(pal.dirt, 255, 0.45);
+      ctx.beginPath(); ctx.moveTo(pts[0]!.x, pts[0]!.y); ctx.lineTo(pts[1]!.x, pts[1]!.y); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
     ctx.fillStyle = pal.dirtDark;
     for (let k = 0; k < 14; k++) {
       const p = S((i + R()) * T, (j + R()) * T);

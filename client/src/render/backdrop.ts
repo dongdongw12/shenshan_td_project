@@ -218,14 +218,15 @@ interface Pal {
 
 /** 古旧绢本：远山灰青 → 中山石青石绿 → 近山墨绿，比旧版整体压暗一档 */
 const AGED_DAY: Pal = {
-  sky: ["#c8b88f", "#e0d4b2"],
+  sky: ["#bcc7a8", "#dce2c8"],
   layers: [
-    { top: "#7e8f8e", mid: "#8d9a8f", foot: "#b9b296", shade: "#5c6c72", ink: 0.16 },
-    { top: "#62797a", mid: "#6f8573", foot: "#a7a17f", shade: "#47585f", ink: 0.24 },
-    { top: "#4b6669", mid: "#557055", foot: "#857559", shade: "#33454c", ink: 0.36 },
-    { top: "#4a6560", mid: "#4b654b", foot: "#736a50", shade: "#2f413f", ink: 0.42 },
-    { top: "#3a5654", mid: "#425d40", foot: "#5f5641", shade: "#263639", ink: 0.48 },
-    { top: "#2c4233", mid: "#2a3d2c", foot: "#2a3426", shade: "#1a2620", ink: 0.55 },
+    // 远山石青 → 中山翠绿 → 近山墨翠（v1.1b 翠绿）
+    { top: "#6f9590", mid: "#7ea58c", foot: "#b0b892", shade: "#527a78", ink: 0.16 },
+    { top: "#4f8580", mid: "#5c946a", foot: "#97a37a", shade: "#3a6660", ink: 0.24 },
+    { top: "#3a7468", mid: "#3f8350", foot: "#77744f", shade: "#28564c", ink: 0.36 },
+    { top: "#326a58", mid: "#357745", foot: "#636445", shade: "#224a3c", ink: 0.42 },
+    { top: "#285c45", mid: "#2d6a3b", foot: "#4f5338", shade: "#1a3f2e", ink: 0.48 },
+    { top: "#1c4a30", mid: "#1d4c2b", foot: "#223a22", shade: "#11301c", ink: 0.55 },
   ],
   mist: "228,219,192",
   inkRgb: "42,29,19",
@@ -233,20 +234,21 @@ const AGED_DAY: Pal = {
   water: "#eef0e4",
   night: false,
 };
+/** 夜：参考视频的墨绿夜色（远山灰绿 → 近山墨绿近黑），不再偏靛蓝 */
 const AGED_NIGHT: Pal = {
-  sky: ["#0d0f17", "#1d2232"],
+  sky: ["#070d09", "#142319"],
   layers: [
-    { top: "#2e3650", mid: "#2f384f", foot: "#363d55", shade: "#232a40", ink: 0.14 },
-    { top: "#283149", mid: "#29334a", foot: "#2f364d", shade: "#1d2336", ink: 0.2 },
-    { top: "#212b40", mid: "#212c3c", foot: "#262b3c", shade: "#171d2c", ink: 0.28 },
-    { top: "#1d2738", mid: "#1d2734", foot: "#222633", shade: "#141a27", ink: 0.31 },
-    { top: "#1a2333", mid: "#19222f", foot: "#1d212d", shade: "#111622", ink: 0.34 },
-    { top: "#131a26", mid: "#111822", foot: "#10141c", shade: "#0b0f17", ink: 0.4 },
+    { top: "#24402f", mid: "#25432e", foot: "#2e3e2d", shade: "#1a3122", ink: 0.14 },
+    { top: "#1f3a2a", mid: "#203d29", foot: "#283726", shade: "#152b1c", ink: 0.2 },
+    { top: "#1a3324", mid: "#1a3622", foot: "#22311f", shade: "#112418", ink: 0.28 },
+    { top: "#162e1f", mid: "#16301d", foot: "#1d2a1a", shade: "#0e2014", ink: 0.31 },
+    { top: "#12281a", mid: "#112917", foot: "#172214", shade: "#0b1b10", ink: 0.34 },
+    { top: "#0c1d10", mid: "#0b1d0e", foot: "#0c160b", shade: "#071209", ink: 0.4 },
   ],
-  mist: "44,52,76",
-  inkRgb: "8,8,12",
-  tree: "#0d131c",
-  water: "#9fb0cf",
+  mist: "36,62,46",
+  inkRgb: "6,9,6",
+  tree: "#081409",
+  water: "#86b4a2",
   night: true,
 };
 const QINGLV_DAY: Pal = {

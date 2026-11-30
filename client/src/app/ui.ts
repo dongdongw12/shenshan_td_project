@@ -2,7 +2,8 @@
  * 画布 UI（即时模式）：小游戏没有 DOM，顶栏 / 底栏 / 面板 / 封面全部每帧画在主画布上。
  * 每帧先 begin()，再按当前游戏状态画各个控件（同时登记可点区域），pointer() 把触摸分给控件；
  * 落在 UI 上的触摸返回 true，不再交给地图（拖动 / 放建筑）。
- * 样式照搬原网页版（play.html 的 CSS）：旧绢底 + 赭墨描边 + 圆角，按钮选中藤黄、主按钮朱砂。
+ * v1.1「宋画印信风」：游戏内的栏 / 面板 / 按钮是深色半透明漆底 + 细金线双边框 + 米白字（压在夜景上不抢画面），
+ * 按钮选中泥金、主按钮朱砂；封面 / 演示广告这类卡片仍用旧绢底（panel 传 fill 时走旧样式）。
  */
 import type { ImageLike, PointerEvt } from "../platform/platform";
 import { drawResIcon } from "./icons";
@@ -10,6 +11,9 @@ import { drawResIcon } from "./icons";
 export const COLORS = {
   ink: "#1c1510", paper: "#f1e8d4", bar: "rgba(241,232,212,0.92)", cinnabar: "#b8352a", gamboge: "#d9a838",
   btn: "#fbf6ea", cream: "#fff6e4", hpBack: "#d8ccb2", toast: "rgba(28,21,16,0.85)", toastText: "#f6ecd6",
+  // 宋画印信风（深色漆底 + 泥金细线）
+  lacquer: "rgba(17,19,22,0.8)", lacquerBtn: "rgba(44,40,35,0.86)", gold: "#c9a96e", goldDim: "rgba(201,169,110,0.38)",
+  text: "#efe4cc", textDim: "rgba(239,228,204,0.6)", hpDark: "rgba(255,255,255,0.12)",
 };
 export const FONT = '"PingFang SC", "Hiragino Sans GB", "Songti SC", sans-serif';
 export const KAI = '"STKaiti", "Kaiti SC", "KaiTi", "Songti SC", serif';
@@ -184,19 +188,43 @@ export class Ui {
 
   // ------------------------------------------------------------------ 绘制
 
-  /** 栏 / 面板底：旧绢色 + 2px 墨边 + 圆角 + 下方一道硬阴影 */
-  panel(r: Rect, radius = 10, fill = COLORS.bar): void {
+  /**
+   * 栏 / 面板底。不传 fill：深色漆底 + 外圈泥金细线 + 内圈淡金线 + 四角小角花（宋画印信风）；
+   * 传 fill：旧样式（旧绢色 + 2px 墨边 + 下方硬阴影），封面 / 演示广告卡片用。
+   */
+  panel(r: Rect, radius = 10, fill?: string): void {
     const c = this.c;
     c.save();
-    roundRect(c, r.x, r.y + 2, r.w, r.h, radius);
-    c.fillStyle = "rgba(28,21,16,0.4)";
+    if (fill) {
+      roundRect(c, r.x, r.y + 2, r.w, r.h, radius);
+      c.fillStyle = "rgba(28,21,16,0.4)";
+      c.fill();
+      roundRect(c, r.x, r.y, r.w, r.h, radius);
+      c.fillStyle = fill;
+      c.fill();
+      c.lineWidth = 2;
+      c.strokeStyle = COLORS.ink;
+      c.stroke();
+      c.restore();
+      return;
+    }
+    const rr = Math.min(radius, 6);
+    roundRect(c, r.x, r.y, r.w, r.h, rr);
+    c.fillStyle = COLORS.lacquer;
     c.fill();
-    roundRect(c, r.x, r.y, r.w, r.h, radius);
-    c.fillStyle = fill;
-    c.fill();
-    c.lineWidth = 2;
-    c.strokeStyle = COLORS.ink;
+    c.lineWidth = 1;
+    c.strokeStyle = COLORS.gold;
+    roundRect(c, r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, rr);
     c.stroke();
+    c.strokeStyle = COLORS.goldDim;
+    roundRect(c, r.x + 3.5, r.y + 3.5, r.w - 7, r.h - 7, Math.max(1, rr - 3));
+    c.stroke();
+    // 四角角花：一小段直角折线
+    c.strokeStyle = COLORS.gold; c.lineWidth = 1.5;
+    const k = 7;
+    for (const [x, y, sx, sy] of [[r.x + 3, r.y + 3, 1, 1], [r.x + r.w - 3, r.y + 3, -1, 1], [r.x + 3, r.y + r.h - 3, 1, -1], [r.x + r.w - 3, r.y + r.h - 3, -1, -1]] as const) {
+      c.beginPath(); c.moveTo(x, y + sy * k); c.lineTo(x, y); c.lineTo(x + sx * k, y); c.stroke();
+    }
     c.restore();
   }
 
@@ -225,14 +253,15 @@ export class Ui {
     }
     c.save();
     if (b.disabled) c.globalAlpha *= 0.45;
-    roundRect(c, r.x, r.y, r.w, r.h, 8);
-    c.fillStyle = b.primary ? COLORS.cinnabar : b.on ? COLORS.gamboge : COLORS.btn;
+    roundRect(c, r.x, r.y, r.w, r.h, 4);
+    c.fillStyle = b.primary ? COLORS.cinnabar : b.on ? COLORS.gold : COLORS.lacquerBtn;
     c.fill();
-    if (this.isPressed(b.key) && !b.disabled) { c.fillStyle = "rgba(28,21,16,0.14)"; c.fill(); }
-    c.lineWidth = 1.5;
-    c.strokeStyle = COLORS.ink;
+    if (this.isPressed(b.key) && !b.disabled) { c.fillStyle = "rgba(0,0,0,0.25)"; c.fill(); }
+    c.lineWidth = 1;
+    c.strokeStyle = b.primary ? "#e7b38a" : b.on ? "#f3dfae" : COLORS.goldDim;
     c.stroke();
-    const color = b.primary ? COLORS.cream : COLORS.ink;
+    // 缩略图垫一块淡绢色小底，烘培精灵在深底上不发黑
+    const color = b.primary ? COLORS.cream : b.on ? COLORS.ink : COLORS.text;
     const contentH = (b.thumb ? 31 : 0) + size * 1.3 + (b.sub ? (size - 2) * 1.3 : 0);
     let y = r.y + (r.h - contentH) / 2;
     const cx = r.x + r.w / 2;
@@ -240,6 +269,11 @@ export class Ui {
       const th = 30, tw = Math.min(46, (th * b.thumb.width) / Math.max(1, b.thumb.height));
       const k = Math.min(tw / b.thumb.width, th / b.thumb.height);
       const dw = b.thumb.width * k, dh = b.thumb.height * k;
+      if (!b.primary && !b.on) {
+        const glow = c.createRadialGradient(cx, y + th * 0.62, 0, cx, y + th * 0.62, th * 0.75);
+        glow.addColorStop(0, "rgba(239,228,204,0.28)"); glow.addColorStop(1, "rgba(239,228,204,0)");
+        c.fillStyle = glow; c.fillRect(cx - th, y - 2, th * 2, th + 4);
+      }
       c.drawImage(b.thumb, cx - dw / 2, y + (th - dh) / 2, dw, dh);
       y += 31;
     }
@@ -303,9 +337,12 @@ export class Ui {
     c.globalAlpha = alpha;
     const f = font(14);
     const w = textW(c, text, f) + 28, h = 30;
-    roundRect(c, this.w / 2 - w / 2, y, w, h, 15);
-    c.fillStyle = COLORS.toast;
+    roundRect(c, this.w / 2 - w / 2, y, w, h, 4);
+    c.fillStyle = COLORS.lacquer;
     c.fill();
+    c.lineWidth = 1; c.strokeStyle = COLORS.gold;
+    roundRect(c, this.w / 2 - w / 2 + 0.5, y + 0.5, w - 1, h - 1, 4);
+    c.stroke();
     c.font = f;
     c.fillStyle = COLORS.toastText;
     c.textAlign = "center";

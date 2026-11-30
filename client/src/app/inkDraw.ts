@@ -9,7 +9,7 @@ export type ToScreen = (x: number, y: number, z?: number) => Vec2;
 type RGB = [number, number, number];
 
 export const INK = "#1c1510";
-const NIGHT: RGB = [38, 48, 88];
+const NIGHT: RGB = [24, 46, 30]; // v1.1 墨绿夜色（原靛蓝 38,48,88），与 regrade_night.py 调过的夜晚精灵一致
 
 function hex(h: string): RGB {
   const s = h.replace("#", "");

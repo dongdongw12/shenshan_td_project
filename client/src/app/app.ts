@@ -20,13 +20,15 @@ import { botDay, botFamily } from "../game/bot";
 import { restoreGame, serializeGame, type SaveData } from "../game/save";
 import { drawAnimFrame, facingFromScreenDelta, type AnimImages, type AnimIndex } from "../render/animSprites";
 import {
-  drawArrow, drawEnemy, drawFarmDecal, drawFence, drawFloatText, drawFlames, drawHouseLike, drawChimneySmoke, drawFireflies, drawHpBar, drawLampGlow, drawSmoke, drawTrapDecal, drawWeirDecal,
+  drawArrow, drawEnemy, drawFarmDecal, drawFence, drawFloatText, drawFlames, drawHouseLike, drawChimneySmoke, drawHpBar, drawLampGlow, drawSmoke, drawTrapDecal, drawWeirDecal,
   isoBox, hipRoof, PAL, tone, type ToScreen,
 } from "./inkDraw";
 import { COLORS, FONT, KAI, Ui, drawRich, font, richW, roundRect, wrapRich, type ButtonSpec, type Rect, type Rich } from "./ui";
 import { RES_KINDS, RES_ZH } from "./icons";
 import { Mixer } from "./audio";
 import { LoadingScreen } from "./loading";
+import { NightLighting, Vignette, makeGlowDot, type Light } from "../render/lighting";
+import { drawBannerPole, drawEmbers, drawFireBoom, drawFirefliesField, drawPlaque, drawReeds, ShrubCache, drawStone, drawMistBands, makeMistSprite, type MistBand, drawTorchPost, makeFireflies } from "./ambience";
 
 export interface AppOptions {
   /** 资源目录（相对 assets/），默认 "dev" */
@@ -68,6 +70,7 @@ const AD_DONE: Record<AdKind, string> = {
 const ENEMY_SCALE = 1.7;
 /** 烘培序列帧角色的放大倍数（同理：比真实比例大一些更易读；2026-11-24 试过 1.8，用户选定保留 1.45） */
 const CHAR_SCALE = 1.45;
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const NUM = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二"];
 /** 建造按钮上的缩略图：玩法 id → 精灵（没有就不显示） */
 const TOOL_THUMB: Record<string, string> = {
@@ -80,7 +83,7 @@ const TOOLS: { kind: string; label: string }[] = [
   { kind: "wing_room", label: "厢房" }, { kind: "tower_oil_fire", label: "火油塔" },
 ];
 
-interface Fx { kind: "smoke" | "text" | "arrow" | "flee"; enemy?: string; vx?: number; vy?: number; x: number; y: number; z?: number; t0: number; life: number; text?: string; color?: string; fromX?: number; fromY?: number; fire?: boolean }
+interface Fx { kind: "smoke" | "text" | "arrow" | "flee" | "boom"; enemy?: string; vx?: number; vy?: number; x: number; y: number; z?: number; t0: number; life: number; text?: string; color?: string; fromX?: number; fromY?: number; fire?: boolean }
 
 export function drawFatal(platform: Platform, e: unknown): void {
   const canvas = platform.mainCanvas();
@@ -178,9 +181,10 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
   };
   const decor: { i: number; j: number }[] = [];
   for (let j = 0; j < map.rows; j++) for (let i = 0; i < map.cols; i++) {
-    if (map.terrain[j]![i] !== "r" || (i * 7 + j * 13) % 5 !== 0) continue;
-    const d = openDist(i, j);
-    if (d >= 3 || (d === 2 && (i + j) % 2 === 0)) decor.push({ i, j });
+    if (map.terrain[j]![i] !== "r") continue;
+    const hsh = i * 7 + j * 13, d = openDist(i, j);
+    // v1.1：离谷地三格以上的深山里松林加密（田边规则不变，仍然不挨着田种）
+    if ((d >= 3 && (hsh % 5 === 0 || hsh % 3 === 0)) || (d === 2 && hsh % 5 === 0 && (i + j) % 2 === 0)) decor.push({ i, j });
   }
 
   // 路的两头：村口山石上一对石灯，谷口山石上一座烽火盆
@@ -222,6 +226,101 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
     plum = edge.shift() ?? null;
     bamboo.push(...edge.filter((_, n) => n % 6 === 1)); // 翠竹也减半（原来每 3 块边石一丛）
   }
+
+  // v1.1「灯火」：沿土路每隔几格一支火把（隔一支配一面红旗），立在路格靠路边的一侧；满谷萤火；几块地名木牌
+  const torches: { i: number; j: number; x: number; y: number; seed: number }[] = [];
+  const banners: { i: number; j: number; x: number; y: number; seed: number }[] = [];
+  {
+    const isRoad = (i: number, j: number) => map.terrain[j]?.[i] === "d";
+    // 从主屋一侧沿路广度优先排序（路的顺序 = 敌人走来的反方向）
+    const h = cfg.map.house;
+    const road: { i: number; j: number }[] = [];
+    for (let j = 0; j < map.rows; j++) for (let i = 0; i < map.cols; i++) if (isRoad(i, j)) road.push({ i, j });
+    road.sort((a, b) => (a.i - h.i) ** 2 + (a.j - h.j) ** 2 - ((b.i - h.i) ** 2 + (b.j - h.j) ** 2));
+    const order: { i: number; j: number }[] = [];
+    const seen = new Set<string>();
+    const queue = road.length ? [road[0]!] : [];
+    while (queue.length) {
+      const t = queue.shift()!;
+      const key = `${t.i},${t.j}`;
+      if (seen.has(key)) continue;
+      seen.add(key); order.push(t);
+      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (isRoad(t.i + di!, t.j + dj!)) queue.push({ i: t.i + di!, j: t.j + dj! });
+    }
+    let side = 0;
+    order.forEach((t, n) => {
+      if (n % 3 !== 1) return;
+      // 往不是路的那一侧靠（左右交替）；四周都是路就放中间偏一点
+      const dirs = [[-1, 0], [0, -1], [1, 0], [0, 1]].filter(([di, dj]) => !isRoad(t.i + di!, t.j + dj!));
+      const d = dirs.length ? dirs[side++ % dirs.length]! : [0, 0];
+      const x = (t.i + 0.5 + d[0]! * 0.4) * T, y = (t.j + 0.5 + d[1]! * 0.4) * T;
+      torches.push({ i: t.i, j: t.j, x, y, seed: n * 1.37 });
+      if (torches.length % 2 === 0 && dirs.length > 1) {
+        const o = dirs[(side) % dirs.length]!;
+        banners.push({ i: t.i, j: t.j, x: (t.i + 0.5 + o[0]! * 0.38) * T, y: (t.j + 0.5 + o[1]! * 0.38) * T, seed: n * 2.1 });
+      }
+    });
+  }
+  const flyCells: { i: number; j: number }[] = [];
+  for (let j = 0; j < map.rows; j++) for (let i = 0; i < map.cols; i++) if (map.terrain[j]![i] !== "r") flyCells.push({ i, j });
+  const fireflies = makeFireflies(flyCells, T, 48, 11);
+  // 点景：谷地边的山石格上几丛灌木 + 石块（框住谷地，像视频里四周的树丛）；草地上零星小灌木 / 石头；溪边芦苇。
+  // 都是矮东西（不到 1 米），不挡田地；那一格被玩家盖了东西就不画
+  type Prop = { i: number; j: number; x: number; y: number; seed: number; kind: "shrub" | "stone" | "reeds"; size: number };
+  const props: Prop[] = [];
+  {
+    let st = 2024;
+    const rnd = () => { st = (st * 1664525 + 1013904223) >>> 0; return st / 4294967296; };
+    const at = (i: number, j: number) => map.terrain[j]?.[i];
+    const taken = new Set([...decor, ...lanterns, ...braziers, ...bamboo, ...(plum ? [plum] : [])].map((t) => `${t.i},${t.j}`));
+    const h = cfg.map.house;
+    for (let j = 0; j < map.rows; j++) for (let i = 0; i < map.cols; i++) {
+      const t = at(i, j);
+      const nearHouse = Math.abs(i - h.i) <= 2 && Math.abs(j - h.j) <= 2;
+      const put = (kind: Prop["kind"], size: number, edge = 0.18) => props.push({ i, j, x: (i + edge + rnd() * (1 - 2 * edge)) * T, y: (j + edge + rnd() * (1 - 2 * edge)) * T, seed: rnd() * 100, kind, size });
+      if (t === "r") {
+        if (taken.has(`${i},${j}`)) continue;
+        const open = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([di, dj]) => { const x = at(i + di!, j + dj!); return x !== undefined && x !== "r"; });
+        if (open && rnd() < 0.8) { put("shrub", 1.3 + rnd() * 0.7); if (rnd() < 0.6) put(rnd() < 0.45 ? "stone" : "shrub", 0.9 + rnd() * 0.5); }
+      } else if (t === "g" && !nearHouse) {
+        const r = rnd();
+        if (r < 0.14) put("shrub", 0.75 + rnd() * 0.4, 0.12);
+        else if (r < 0.24) put("stone", 0.55 + rnd() * 0.3, 0.12);
+      } else if (t === "w") {
+        const bank = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([di, dj]) => { const x = at(i + di!, j + dj!); return x === "g" || x === "d"; });
+        if (bank && rnd() < 0.45) put("reeds", 1, 0.05);
+      }
+    }
+  }
+  const centroid = (t: string) => {
+    let sx = 0, sy = 0, n = 0;
+    for (let j = 0; j < map.rows; j++) for (let i = 0; i < map.cols; i++) if (map.terrain[j]![i] === t) { sx += i + 0.5; sy += j + 0.5; n++; }
+    return n ? { x: (sx / n) * T, y: (sy / n) * T } : null;
+  };
+  const waterMid = (() => { const ws: { i: number; j: number }[] = []; for (let j = 0; j < map.rows; j++) for (let i = 0; i < map.cols; i++) if (map.terrain[j]![i] === "w") ws.push({ i, j }); ws.sort((a, b) => a.j - b.j); const m = ws[Math.floor(ws.length * 0.45)]; return m ? { x: (m.i + 0.5) * T, y: (m.j + 0.5) * T } : null; })();
+  const fieldMid = centroid("f");
+  const spawnMid = cfg.map.spawns.length ? { x: (cfg.map.spawns.reduce((a, p) => a + p.i, 0) / cfg.map.spawns.length + 0.5) * T, y: (cfg.map.spawns.reduce((a, p) => a + p.j, 0) / cfg.map.spawns.length + 0.5) * T } : null;
+  const lighting = new NightLighting(off);
+  const shrubs = new ShrubCache(off);
+  // 山岚：深山松林里挑几处 + 山口两条
+  const mistDay = makeMistSprite(off, [246, 248, 238]), mistNight = makeMistSprite(off, [92, 122, 104]);
+  const mists: MistBand[] = [];
+  {
+    // 山口一带（远端、屏幕上方）两侧的山石格：雾从林子里漫到谷口
+    if (spawnMid) {
+      const rocks: { i: number; j: number; d: number }[] = [];
+      for (let j = 0; j < map.rows; j++) for (let i = 0; i < map.cols; i++) if (map.terrain[j]![i] === "r") rocks.push({ i, j, d: Math.hypot((i + 0.5) * T - spawnMid.x, (j + 0.5) * T - spawnMid.y) });
+      rocks.sort((a, b) => a.d - b.d);
+      rocks.filter((_, k) => k % 4 === 0).slice(0, 4).forEach((r, k) => mists.push({ x: (r.i + 0.5) * T, y: (r.j + 0.5) * T, w: 10 + (k % 2) * 3, seed: r.i * 1.7 + r.j }));
+      mists.push({ x: spawnMid.x + 1, y: spawnMid.y + 1, w: 12, seed: 3.3 });
+    }
+    // 两侧深山松林里再各飘一条
+    for (const d of decor.filter((_, k) => k % 5 === 0).slice(0, 3)) mists.push({ x: (d.i + 0.5) * T, y: (d.j + 0.5) * T, w: 9, seed: d.i * 1.3 + d.j * 0.7 });
+  }
+  const vignette = new Vignette(off);
+  const flameDot = makeGlowDot(off, [255, 150, 60]);
+  const flyDot = makeGlowDot(off, [170, 255, 150], 24);
+  const emberDot = makeGlowDot(off, [255, 120, 40], 16);
 
   // ---------------------------------------------------------------- 状态
   let tool: string | null = null;
@@ -320,7 +419,7 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
 
   // 开发台截图用：控制台里 __demo.speed = 1 / __demo.g 查看状态（只在 dev server 里存在）
   if (import.meta.env?.DEV) {
-    Object.defineProperty(globalThis, "__demo", { configurable: true, value: { get g() { return g; }, get villagers() { return villagers; }, get cam() { return cam; }, get audio() { return audio; }, get speed() { return speed; }, set speed(v: number) { speed = v; } } });
+    Object.defineProperty(globalThis, "__demo", { configurable: true, value: { get g() { return g; }, get villagers() { return villagers; }, get cam() { return cam; }, get audio() { return audio; }, get fx() { return fx; }, get clock() { return clock; }, get speed() { return speed; }, set speed(v: number) { speed = v; } } });
   }
 
   // ---------------------------------------------------------------- 家人（纯表现层：白天走动干活，夜里当家的守门）
@@ -401,7 +500,7 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
       scene.addCustom({
         id: `v_${v.key}`, pos: { x: v.x, y: v.y, z: 0 }, radius: 0,
         draw: (c, p, ppm) => {
-          c.globalAlpha = 0.3 * (1 - 0.4 * nightA); c.fillStyle = "#1f2740";
+          c.globalAlpha = 0.3 * (1 - 0.4 * nightA); c.fillStyle = "#141c12";
           c.beginPath(); c.ellipse(p.x, p.y, ppm * 0.35 * CHAR_SCALE, ppm * 0.14 * CHAR_SCALE, 0, 0, Math.PI * 2); c.fill(); c.globalAlpha = 1;
           const working = !moving && v.workAt && g.phase === "day" && meta.actions?.work && img.actions?.work;
           const action = v.attackT > 0 ? "attack" : working ? "work" : "walk";
@@ -495,33 +594,89 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
     ui.button(btn, { x: W / 2 - s.w / 2, y: cy + ch - 18 - s.h, w: s.w, h: s.h });
   };
 
-  // ---------------------------------------------------------------- 顶栏
+  // ---------------------------------------------------------------- 顶栏（v1.1 宋画印信风：朱砂印 + 标题 + 天数；下面一排带小标签的数值；最下一道主屋血条）
+  const RES_LABEL: Record<string, string> = { coin: "铜钱", wood: "木料", food: "口粮", hide: "皮毛" };
+  /** 这一夜一共来了多少敌人（入夜时清零、边打边取最大值）：标题下的敌情进度条用 */
+  let waveTotal = 0;
   const topTitle = () => g.phase === "night" ? `第${NUM[g.day] ?? g.day}夜 · ${cfg.waves.nights[g.day - 1]?.title.split("·")[1]?.trim() ?? "无尽"}`
     : g.phase === "day" ? `第${NUM[g.day] ?? g.day}天 · 白昼` : g.phase === "victory" ? "大获全胜" : "寨破";
+  const drawSeal = (c: CanvasRenderingContext2D, cx: number, cy: number, s: number, ch: string) => {
+    c.save();
+    c.translate(cx, cy); c.rotate((-4 * Math.PI) / 180);
+    roundRect(c, -s / 2, -s / 2, s, s, 2.5); c.fillStyle = COLORS.cinnabar; c.fill();
+    roundRect(c, -s / 2 + 2, -s / 2 + 2, s - 4, s - 4, 1.5); c.lineWidth = 1; c.strokeStyle = "rgba(246,236,214,0.55)"; c.stroke();
+    c.font = `700 ${Math.round(s * 0.62)}px ${KAI}`; c.fillStyle = "#f6ecd6"; c.textAlign = "center"; c.textBaseline = "middle";
+    c.fillText(ch, 0, 1);
+    c.restore();
+  };
   const drawTop = (draw: boolean): number => {
     const c = ui.c, ins = platform.safeInsets();
     const x = 8, y = ins.top + 8, w = ui.w - 16;
+    const rowA = 26, rowB = 30, h = 6 + rowA + 2 + rowB + 3 + 4 + 6;
+    if (!draw) return y + h;
+    ui.block("top", { x, y, w, h });
+    ui.panel({ x, y, w, h });
+    const night = g.phase === "night";
+    // 第一行：印 + 标题 + 右侧天数 / 来敌
+    const ay = y + 6 + rowA / 2;
+    drawSeal(c, x + 8 + 11, ay, 22, night ? "守" : g.phase === "day" ? "耕" : g.phase === "victory" ? "胜" : "破");
     const title = topTitle();
-    const res: Rich = [];
-    for (const k of RES_KINDS) { if (res.length) res.push("  "); res.push({ icon: k }, `${Math.floor(g.res[k])}`); }
-    const tw = c ? (c.font = font(15, true), c.measureText(title).width) : 0;
-    const rw = richW(c, res, 13);
-    const oneRow = tw + rw + 12 <= w - 16;
-    const h = 6 + 20 + (oneRow ? 0 : 18) + 4 + 6 + 6;
-    if (draw) {
-      ui.block("top", { x, y, w, h });
-      ui.panel({ x, y, w, h });
-      c.font = font(15, true); c.fillStyle = COLORS.ink; c.textAlign = "left"; c.textBaseline = "middle";
-      c.fillText(title, x + 8, y + 16);
-      if (oneRow) drawRich(c, res, x + w - 8 - rw, y + 16, 13, COLORS.ink);
-      else drawRich(c, res, x + 8, y + 34, 13, COLORS.ink);
-      const by = y + h - 12, bw = w - 16;
-      const house = g.buildings.get(g.houseId);
-      roundRect(c, x + 8, by, bw, 6, 3); c.fillStyle = COLORS.hpBack; c.fill();
-      if (house && house.hp > 0) { c.save(); roundRect(c, x + 8, by, bw, 6, 3); c.clip(); c.fillStyle = COLORS.cinnabar; c.fillRect(x + 8, by, (bw * house.hp) / house.maxHp, 6); c.restore(); }
-      roundRect(c, x + 8, by, bw, 6, 3); c.lineWidth = 1; c.strokeStyle = COLORS.ink; c.stroke();
+    c.font = font(15, true); c.fillStyle = COLORS.text; c.textAlign = "left"; c.textBaseline = "middle";
+    c.fillText(title, x + 8 + 22 + 8, ay);
+    const left = night ? g.enemies.length + g.spawnQueue.length : 0;
+    if (night) waveTotal = Math.max(waveTotal, left);
+    const right = night ? `来敌 ${left}` : `${Math.min(g.day, 10)} / 10`;
+    c.font = font(12); c.fillStyle = COLORS.gold; c.textAlign = "right";
+    c.fillText(right, x + w - 10, ay);
+    // 夜里标题下一道泥金细线：敌情进度（打退的占比）
+    if (night && waveTotal > 0) {
+      const tx = x + 8 + 22 + 8, tw = Math.max(40, w - 10 - 60 - (tx - x));
+      c.fillStyle = COLORS.hpDark; c.fillRect(tx, ay + 11, tw, 2);
+      c.fillStyle = COLORS.gold; c.fillRect(tx, ay + 11, tw * (1 - left / waveTotal), 2);
     }
+    // 第二行：小标签 + 数值，竖细线分隔
+    const by = y + 6 + rowA + 2;
+    c.fillStyle = COLORS.goldDim; c.fillRect(x + 8, by - 1, w - 16, 1);
+    const house = g.buildings.get(g.houseId);
+    const cols: { label: string; icon?: string; value: string; warn?: boolean }[] = RES_KINDS.map((k) => ({ label: RES_LABEL[k] ?? RES_ZH[k] ?? k, icon: k, value: `${Math.floor(g.res[k])}` }));
+    const hpPct = house ? Math.max(0, Math.round((house.hp / house.maxHp) * 100)) : 0;
+    cols.push({ label: "主屋", value: `${hpPct}%`, warn: hpPct < 35 });
+    const cw = (w - 16) / cols.length;
+    cols.forEach((col, k) => {
+      const cx = x + 8 + k * cw;
+      if (k) { c.fillStyle = COLORS.goldDim; c.fillRect(cx, by + 6, 1, rowB - 10); }
+      c.font = font(9); c.fillStyle = COLORS.textDim; c.textAlign = "left"; c.textBaseline = "middle";
+      c.fillText(col.label, cx + 8, by + 9);
+      const vy = by + 21;
+      let vx = cx + 8;
+      if (col.icon) { drawRich(c, [{ icon: col.icon }], vx, vy, 11, COLORS.text); vx += 15; }
+      c.font = font(14, true); c.fillStyle = col.warn ? "#ff8a70" : COLORS.text; c.textAlign = "left";
+      c.fillText(col.value, vx, vy + 0.5);
+    });
+    // 最下一道主屋血条
+    const hy = y + h - 6 - 3, hw = w - 16;
+    c.fillStyle = COLORS.hpDark; c.fillRect(x + 8, hy, hw, 3);
+    if (house && house.hp > 0) { c.fillStyle = COLORS.cinnabar; c.fillRect(x + 8, hy, (hw * house.hp) / house.maxHp, 3); }
     return y + h;
+  };
+
+  /** 底栏上方右侧两行目标说明（像视频里右下角的“守住XX / 操作提示”） */
+  const drawObjective = () => {
+    if (familyOpen || !started) return;
+    const c = ui.c;
+    const night = g.phase === "night";
+    const houseName = g.houseLevel === 1 ? "茅草小院" : g.houseLevel === 2 ? "青瓦正房" : "青砖大院";
+    const goal = night ? `守住${houseName}`
+      : !g.married ? "攒钱修房 · 迎娶阿莲" : g.houseLevel < 3 ? "添丁兴家 · 扩建大院" : "守寨传家";
+    const hint = night ? (cfg.waves.nights[g.day - 1]?.title.split("·")[0]?.trim() ?? "无尽之夜") + " · 族人驻守触发羁绊"
+      : tool ? "点地块放置 · 再点一次按钮收起" : "选建筑 → 点地块放置 · 双指缩放 · 拖动察看";
+    const rx = ui.w - 14, y = layout.bottomTop - 10;
+    c.save();
+    c.textAlign = "right"; c.textBaseline = "alphabetic";
+    c.shadowColor = "rgba(0,0,0,0.85)"; c.shadowBlur = 6;
+    c.font = font(10); c.fillStyle = "rgba(239,228,204,0.78)"; c.fillText(hint, rx, y);
+    c.font = `700 15px ${KAI}`; c.fillStyle = COLORS.text; c.fillText(goal, rx, y - 15);
+    c.restore();
   };
 
   // ---------------------------------------------------------------- 底栏
@@ -560,7 +715,7 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
     const h = 8 + lines.length * 18 + 4 + bh + 8;
     ui.block("info", { x, y, w, h });
     ui.panel({ x, y, w, h });
-    lines.forEach((l, k) => drawRich(c, l, x + 8, y + 8 + 9 + k * 18, 12, COLORS.ink));
+    lines.forEach((l, k) => drawRich(c, l, x + 8, y + 8 + 9 + k * 18, 12, COLORS.text));
     ui.flow(btn, x + 8, y + 8 + lines.length * 18 + 4, w - 16, 6, true);
   };
 
@@ -625,7 +780,7 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
     ui.clip = view;
     let cy = y + 8 - s;
     for (const r of layoutRows) {
-      for (const l of r.lines) { drawRich(c, l, x + 8, cy + 9, 12, COLORS.ink); cy += 18; }
+      for (const l of r.lines) { drawRich(c, l, x + 8, cy + 9, 12, COLORS.text); cy += 18; }
       if (r.buttons.length) { if (r.lines.length) cy += 3; ui.flow(r.buttons, x + 8, cy, innerW, 4, true); cy += r.bh; }
       cy += 6;
     }
@@ -634,7 +789,7 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
     // 内容超出时右侧一道细滚动条
     if (contentH + 4 > h) {
       const k = h / (contentH + 4), th = Math.max(20, (h - 12) * k), ty = y + 6 + (h - 12 - th) * (s / Math.max(1, contentH + 4 - h));
-      roundRect(c, x + w - 6, ty, 3, th, 1.5); c.fillStyle = "rgba(28,21,16,0.35)"; c.fill();
+      roundRect(c, x + w - 6, ty, 3, th, 1.5); c.fillStyle = COLORS.goldDim; c.fill();
     }
   };
 
@@ -653,7 +808,7 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
     const c = ui.c, W = ui.w, H = ui.h;
     ui.block("cover", { x: 0, y: 0, w: W, h: H });
     const grad = c.createRadialGradient(W / 2, H * 0.45, 0, W / 2, H * 0.45, Math.max(W, H) * 0.7);
-    grad.addColorStop(0, "rgba(241,232,212,0.55)"); grad.addColorStop(1, "rgba(26,37,80,0.55)");
+    grad.addColorStop(0, "rgba(10,14,10,0.35)"); grad.addColorStop(1, "rgba(4,7,4,0.82)");
     c.fillStyle = grad; c.fillRect(0, 0, W, H);
     const cw = W * 0.74, innerW = cw - 36;
     const lines = wrapRich(c, ["流落深山，白天开荒种田、攒钱娶妻生子；", "\n", "入夜举家上楼，守住这一方寨子。"], 14, innerW);
@@ -663,12 +818,15 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
     const cx = W / 2 - cw / 2, cy = H / 2 - ch / 2;
     c.save();
     c.shadowColor = "rgba(0,0,0,0.35)"; c.shadowBlur = 30; c.shadowOffsetY = 10;
-    roundRect(c, cx - 8, cy - 8, cw + 16, ch + 16, 12); c.fillStyle = COLORS.ink; c.fill();
+    roundRect(c, cx - 6, cy - 6, cw + 12, ch + 12, 8); c.fillStyle = "rgba(14,17,15,0.92)"; c.fill();
     c.restore();
-    roundRect(c, cx - 6, cy - 6, cw + 12, ch + 12, 10); c.fillStyle = "rgba(241,232,212,0.94)"; c.fill();
-    roundRect(c, cx, cy, cw, ch, 6); c.fillStyle = "rgba(241,232,212,0.94)"; c.fill(); c.lineWidth = 3; c.strokeStyle = COLORS.ink; c.stroke();
+    // 泥金双线框（宋画印信风）
+    c.lineWidth = 1; c.strokeStyle = COLORS.gold;
+    roundRect(c, cx - 5.5, cy - 5.5, cw + 11, ch + 11, 8); c.stroke();
+    c.strokeStyle = COLORS.goldDim;
+    roundRect(c, cx - 1.5, cy - 1.5, cw + 3, ch + 3, 5); c.stroke();
     // 标题四字错落
-    c.font = `700 52px ${KAI}`; c.fillStyle = COLORS.ink; c.textAlign = "center"; c.textBaseline = "middle";
+    c.font = `700 52px ${KAI}`; c.fillStyle = "#e9d6a6"; c.textAlign = "center"; c.textBaseline = "middle";
     const chars = ["深", "山", "传", "家"], offs = [0, 6, 0, -4], step = 52 * 1.06;
     // 整体略偏左，给右上角的朱砂印让出位置
     chars.forEach((t, k) => c.fillText(t, W / 2 - Math.min(14, cw * 0.05) + (k - 1.5) * step, cy + 26 + 26 + offs[k]!));
@@ -680,14 +838,13 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
     c.font = `15px ${KAI}`; c.fillStyle = COLORS.toastText; c.fillText("开荒", 0, -9); c.fillText("守寨", 0, 11);
     c.restore();
     let y = cy + 26 + 52 + 22;
-    for (const l of lines) { const lw = richW(c, l, 14); drawRich(c, l, W / 2 - lw / 2, y + 12, 14, COLORS.ink); y += 25; }
+    for (const l of lines) { const lw = richW(c, l, 14); drawRich(c, l, W / 2 - lw / 2, y + 12, 14, COLORS.text); y += 25; }
     y += 14;
     const sv = saved;
     const bw = sv ? 168 : 132, bh = 40;
     const br = { x: W / 2 - bw / 2, y, w: bw, h: bh };
     ui.button({ key: "cover:start", label: "", onClick: () => { if (sv) continueSaved(sv); started = true; } }, br);
-    roundRect(c, br.x, br.y + 2, bw, bh, 10); c.fillStyle = COLORS.ink; c.fill();
-    roundRect(c, br.x, br.y, bw, bh, 10); c.fillStyle = COLORS.cinnabar; c.fill(); c.lineWidth = 2; c.strokeStyle = COLORS.ink; c.stroke();
+    roundRect(c, br.x, br.y, bw, bh, 4); c.fillStyle = COLORS.cinnabar; c.fill(); c.lineWidth = 1; c.strokeStyle = "#e7b38a"; c.stroke();
     if (ui.isPressed("cover:start")) { c.fillStyle = "rgba(28,21,16,0.14)"; c.fill(); }
     c.font = `17px ${FONT}`; c.fillStyle = COLORS.cream; c.textAlign = "center"; c.textBaseline = "middle";
     c.fillText(sv ? `继续 · 第${NUM[sv.day] ?? sv.day}天 ▶` : "开 荒 ▶", W / 2, br.y + bh / 2 + 0.5);
@@ -698,13 +855,13 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
       const nb: ButtonSpec = { key: "cover:new", label: "新开一局（放弃存档）", size: 12, onClick: () => { clearSave(); started = true; } };
       const s2 = ui.measureButton(nb);
       ui.button(nb, { x: W / 2 - s2.w / 2, y: y - 4, w: s2.w, h: s2.h });
-      c.font = font(10); c.fillStyle = COLORS.ink; c.globalAlpha = 0.55; c.textAlign = "center"; c.textBaseline = "middle";
+      c.font = font(10); c.fillStyle = COLORS.text; c.globalAlpha = 0.55; c.textAlign = "center"; c.textBaseline = "middle";
       c.fillText(`存档于${when}`, W / 2, y - 4 + s2.h + 9);
       c.globalAlpha = 1;
       y += extra;
     }
     c.globalAlpha = 0.65;
-    for (const l of tip) { const lw = richW(c, l, 11); drawRich(c, l, W / 2 - lw / 2, y + 7, 11, COLORS.ink); y += 15; }
+    for (const l of tip) { const lw = richW(c, l, 11); drawRich(c, l, W / 2 - lw / 2, y + 7, 11, COLORS.text); y += 15; }
     c.globalAlpha = 1;
   };
   const drawBanner = (text: string) => {
@@ -732,6 +889,7 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
     layout.topBottom = drawTop(true);
     layout.bottomTop = drawBottom(true);
     if (familyOpen) drawFamily();
+    if (!bannerText && !adBusy) drawObjective();
     if (selected !== null) drawInfo();
     ui.toast(toastMsg, layout.topBottom + 10, Math.min(1, toastT / 0.3));
     if (!started) drawCover();
@@ -757,11 +915,11 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
     ui.button({ key: "mute", label: "", onClick: () => audio.setMuted(!audio.muted) }, { x: cx - r, y: cy - r, w: r * 2, h: r * 2 });
     c.save();
     c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2);
-    c.fillStyle = COLORS.bar; c.fill(); c.lineWidth = 1.5; c.strokeStyle = COLORS.ink; c.stroke();
+    c.fillStyle = COLORS.lacquer; c.fill(); c.lineWidth = 1; c.strokeStyle = COLORS.gold; c.stroke();
     // 喇叭
-    c.fillStyle = COLORS.ink; c.beginPath();
+    c.fillStyle = COLORS.text; c.beginPath();
     c.moveTo(cx - 8, cy - 3); c.lineTo(cx - 4, cy - 3); c.lineTo(cx + 1, cy - 7); c.lineTo(cx + 1, cy + 7); c.lineTo(cx - 4, cy + 3); c.lineTo(cx - 8, cy + 3); c.closePath(); c.fill();
-    c.strokeStyle = audio.muted ? COLORS.cinnabar : COLORS.ink; c.lineWidth = 1.6; c.lineCap = "round";
+    c.strokeStyle = audio.muted ? "#ff8a70" : COLORS.text; c.lineWidth = 1.6; c.lineCap = "round";
     if (audio.muted) { c.beginPath(); c.moveTo(cx + 4, cy - 4); c.lineTo(cx + 9, cy + 4); c.moveTo(cx + 9, cy - 4); c.lineTo(cx + 4, cy + 4); c.stroke(); }
     else { for (const rr of [4.5, 8]) { c.beginPath(); c.arc(cx + 1, cy, rr, -0.7, 0.7); c.stroke(); } }
     c.restore();
@@ -911,6 +1069,23 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
     scene.objects.length = 0;
     if (atlas.sprites.prop_pine_tree) for (const d of decor) scene.addSprite("prop_pine_tree", d.i, d.j, `pine@${d.i},${d.j}`);
     addHouseProps();
+    // 路边火把 / 红旗（那一格被玩家盖了东西就不画）
+    const lit = Math.max(0, Math.min(1, (nightA - 0.15) / 0.35));
+    for (const t of torches) {
+      if (g.grid.occupant(t.i, t.j)) continue;
+      scene.addCustom({ id: `torch@${t.i},${t.j}`, pos: { x: t.x, y: t.y, z: 0 }, radius: 0, draw: (c, _p, ppm) => drawTorchPost(c, S, t.x, t.y, ppm, nightA, clock, t.seed, lit, flameDot) });
+    }
+    for (const pr of props) {
+      if (g.grid.occupant(pr.i, pr.j)) continue;
+      const draw = pr.kind === "shrub" ? (c: CanvasRenderingContext2D, _p: Vec2, ppm: number) => shrubs.draw(c, S, pr.x, pr.y, ppm, nightA, pr.seed / 100, pr.size, platform.pixelRatio())
+        : pr.kind === "stone" ? (c: CanvasRenderingContext2D, _p: Vec2, ppm: number) => drawStone(c, S, pr.x, pr.y, ppm, nightA, pr.seed, pr.size)
+        : (c: CanvasRenderingContext2D, _p: Vec2, ppm: number) => drawReeds(c, S, pr.x, pr.y, ppm, nightA, clock, pr.seed);
+      scene.addCustom({ id: `prop@${pr.x.toFixed(2)},${pr.y.toFixed(2)}`, pos: { x: pr.x, y: pr.y, z: 0 }, radius: 0, draw });
+    }
+    for (const b of banners) {
+      if (g.grid.occupant(b.i, b.j)) continue;
+      scene.addCustom({ id: `banner@${b.i},${b.j}`, pos: { x: b.x, y: b.y, z: 0 }, radius: 0, draw: (c, _p, ppm) => drawBannerPole(c, S, b.x, b.y, ppm, nightA, clock, b.seed) });
+    }
     for (const b of g.buildings.values()) {
       const stem = spriteFor(b);
       if (!stem && (b.category === "trap" || b.kind === "farm_rice" || b.kind === "fish_weir")) continue; // 没有精灵的贴地物件画在贴地图层
@@ -943,7 +1118,7 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
               f = facingFromScreenDelta(tx + ty, tx - ty, f);
             }
             // 脚下墨色小地影
-            c.globalAlpha = 0.3 * (1 - 0.4 * nightA); c.fillStyle = "#1f2740";
+            c.globalAlpha = 0.3 * (1 - 0.4 * nightA); c.fillStyle = "#141c12";
             c.beginPath(); c.ellipse(p.x, p.y, ppm * 0.45 * CHAR_SCALE, ppm * 0.18 * CHAR_SCALE, 0, 0, Math.PI * 2); c.fill(); c.globalAlpha = 1;
             const animT = tb ? clock : clock * e.def.speed / 1.8, act = tb ? "attack" : "walk";
             drawAnimFrame(c, anim, animImg, p, ppm, CHAR_SCALE, f.dir, f.flip, animT, nightA, act);
@@ -1034,6 +1209,13 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
   };
   const drawOverlay = (c: CanvasRenderingContext2D, _S: unknown, ppm: number) => {
     const u = ppm * 0.1;
+    // 满谷萤火（入夜后）
+    drawFirefliesField(c, S, fireflies, clock, Math.max(0, (nightA - 0.35) / 0.65), u, flyDot);
+    // 烽火盆、火把往上飘火星
+    if (nightA > 0.2) {
+      for (const bz of braziers) drawEmbers(c, S((bz.i + 0.5) * T, (bz.j + 0.5) * T, 1.6), u, clock, bz.i * 3 + bz.j, nightA, emberDot, 6);
+      for (const t of torches) if (!g.grid.occupant(t.i, t.j)) drawEmbers(c, S(t.x, t.y, 2.05), u, clock, t.seed, nightA * 0.6, emberDot, 2);
+    }
     // 白天主屋 / 厢房屋脊冒炊烟（快天黑时最浓，夜里散掉）；夜里稻田边几点萤火
     const dayA = 1 - nightA;
     for (const b of g.buildings.values()) {
@@ -1043,8 +1225,6 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
         const dusk = g.phase === "day" && g.dayLeft < 12 ? 1.4 : 1;
         const sp = S((b.i + b.w * 0.65) * T, (b.j + b.d * 0.55) * T, hgt * 0.92);
         drawChimneySmoke(c, sp, u, clock + b.id * 2.3, dayA * dusk);
-      } else if (b.kind === "farm_rice" && nightA > 0.3) {
-        drawFireflies(c, S((b.i + b.w / 2) * T, (b.j + b.d / 2) * T, 0.6), ppm * 0.9, clock, b.id, (nightA - 0.3) / 0.7, u);
       }
     }
     // 夜里灯笼光晕轻轻闪：位置与烘培夜灯一致（正面偏左、约 0.4 倍高）
@@ -1073,6 +1253,7 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
         for (const [ox, oy, sz] of spots.sort((a, b2) => (b2[0]! - b2[1]!) - (a[0]! - a[1]!))) {
           drawFlames(c, S(cx + ox! * b.w * T * 0.5, cy + oy! * b.d * T * 0.5, height * 0.55), u, clock + b.id * 0.37 + ox! * 3, sz!);
         }
+        drawEmbers(c, S(cx, cy, height * 0.9), u, clock, b.id, 1, emberDot, 7);
       }
       if (b.id !== g.houseId && b.hp < b.maxHp && g.phase === "night" && b.category !== "trap") {
         drawHpBar(c, S(cx, cy, height + 0.45), ppm * 0.7 * Math.min(2, Math.max(b.w, b.d)), b.hp / b.maxHp);
@@ -1081,7 +1262,12 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
     for (let k = fx.length - 1; k >= 0; k--) {
       const f = fx[k]!;
       const age = clock - f.t0;
-      if (age > f.life) { fx.splice(k, 1); continue; }
+      if (age > f.life) {
+        // 火油罐落地：炸一团火（光照层里同时亮一下）
+        if (f.kind === "arrow" && f.fire) fx.push({ kind: "boom", x: f.x, y: f.y, t0: clock, life: 0.55 });
+        fx.splice(k, 1); continue;
+      }
+      if (f.kind === "boom") { drawFireBoom(c, S(f.x, f.y, 0.3), u, age / f.life, f.x * 0.7 + f.y, flameDot); continue; }
       if (f.kind === "smoke") drawSmoke(c, S(f.x, f.y), u, age, f.life);
       else if (f.kind === "flee") {
         // 冒烟逃跑：敌人掉头往山外跑，边跑边淡出（不画血腥的倒地）
@@ -1098,6 +1284,51 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
       else if (f.kind === "text") drawFloatText(c, S(f.x, f.y, 2.2), f.text!, f.color!, age, f.life, Math.max(11, u * 2.6));
       else drawArrow(c, S(f.fromX!, f.fromY!, 4.6), S(f.x, f.y, 0.8), Math.min(1, age / f.life), u, !!f.fire);
     }
+    drawMistBands(c, S, mists, ppm, clock, nightA, mistDay, mistNight);
+    // 地名木牌：选址时淡一点，免得挡住地块
+    const pa = (tool ? 0.35 : 0.92) * (started ? 1 : 0.6);
+    const fs = Math.max(9, Math.min(12, u * 2.4));
+    if (spawnMid) drawPlaque(c, S(spawnMid.x, spawnMid.y, 0), "黑风岭 · 山口", 30, pa, fs);
+    if (waterMid) drawPlaque(c, S(waterMid.x, waterMid.y, 0), "清溪", 22, pa, fs);
+    if (fieldMid) drawPlaque(c, S(fieldMid.x, fieldMid.y, 0), "开荒地", 22, pa, fs);
+    const hb = g.buildings.get(g.houseId);
+    if (hb) {
+      const stem = spriteFor(hb);
+      const hh = (stem ? atlas.sprites[stem]?.actual_height_m : undefined) ?? 3;
+      drawPlaque(c, S((hb.i + hb.w / 2) * T, (hb.j + hb.d / 2) * T, hh + 0.4), g.houseLevel === 1 ? "茅草小院" : g.houseLevel === 2 ? "青瓦正房" : "传家大院", 10, pa, fs);
+    }
+  };
+
+  /** 光照层：收集这一帧所有灯火（屏幕坐标），交给 NightLighting 压夜色、挖亮洞、叠暖光 */
+  const drawLighting = (c: CanvasRenderingContext2D, w: number, h: number) => {
+    if (nightA <= 0.01) return;
+    const ppm = iso.cfg.pxPerMeter * cam.zoom;
+    const lights: Light[] = [];
+    const flick = (s: number) => 0.85 + 0.1 * Math.sin(clock * 8.3 + s * 1.7) + 0.05 * Math.sin(clock * 21 + s * 3.1);
+    const add = (x: number, y: number, r: number, a: number, extra?: Partial<Light>) => { const p = S(x, y, 0); lights.push({ x: p.x, y: p.y, r: r * ppm, a, ...extra }); };
+    for (const b of g.buildings.values()) {
+      if (b.category === "wall" || b.category === "trap" || b.kind === "farm_rice" || b.kind === "fish_weir") continue;
+      const front = Math.max(1.2, (Math.max(b.w, b.d) * T / 2) * 0.88);
+      const lx = (b.i + b.w / 2) * T - front * 0.25, ly = (b.j + b.d / 2) * T - front * 0.95;
+      const big = Math.max(b.w, b.d);
+      add(lx, ly, big >= 3 ? 5.2 : big >= 2 ? 4.4 : 3.4, flick(b.id));
+      // 屋子本身也稍微提亮一点（窗里透出来的光照在墙上）
+      if (big >= 2) add((b.i + b.w / 2) * T, (b.j + b.d / 2) * T, big * 1.9, 0.5, { noGlow: true });
+      if (b.burnUntil > g.t) add((b.i + b.w / 2) * T, (b.j + b.d / 2) * T, 6, 1.1 * flick(b.id * 3 + 1));
+    }
+    const lit = Math.max(0, Math.min(1, (nightA - 0.15) / 0.35));
+    for (const t of torches) if (!g.grid.occupant(t.i, t.j)) add(t.x, t.y, 3.6, lit * flick(t.seed));
+    for (const l of lanterns) add((l.i + 0.5) * T, (l.j + 0.5) * T, 3.0, flick(l.i * 7 + l.j));
+    for (const bz of braziers) add((bz.i + 0.5) * T, (bz.j + 0.5) * T, 5.2, 1.1 * flick(bz.i * 5 + bz.j));
+    // 当家的夜里提着灯守门
+    const hero = villagers.get("hero");
+    if (hero && g.phase === "night") add(hero.x, hero.y, 2.6, 0.8 * flick(9));
+    for (const f of fx) {
+      const age = clock - f.t0;
+      if (f.kind === "boom") { const k = age / f.life; add(f.x, f.y, 3 + 4 * k, 1.6 * Math.max(0, 1 - k)); }
+      else if (f.kind === "arrow" && f.fire) { const k = Math.min(1, age / f.life); add(lerp(f.fromX!, f.x, k), lerp(f.fromY!, f.y, k), 1.8, 0.8); }
+    }
+    lighting.apply(c, w, h, nightA, lights, 0.5);
   };
 
   // ---------------------------------------------------------------- 事件 → 特效 / 提示
@@ -1122,7 +1353,7 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
         const names = cfg.enemies[e.enemy]?.rewardNames;
         if (e.reward.food && names?.food) fx.push({ kind: "text", x: e.x + 0.4, y: e.y - 0.4, t0: clock, life: 1.3, text: `+${e.reward.food}${names.food}`, color: "#c4512e" });
         lastPos.delete(e.id); facing.delete(e.id); animFacing.delete(e.id); hitAt.delete(e.id);
-      } else if (e.type === "nightStart") { toast(e.title); audio.sfx("night"); }
+      } else if (e.type === "nightStart") { toast(e.title); audio.sfx("night"); waveTotal = 0; }
       else if (e.type === "married") { toast("修好青瓦正房，迎娶阿莲！"); audio.sfx("joy"); }
       else if (e.type === "peddler") toast("货郎进山了！可以卖掉余粮余木");
       else if (e.type === "birth") { toast(`厢房添丁：${e.name}`); audio.sfx("joy"); }
@@ -1164,7 +1395,8 @@ export async function runApp(platform: Platform, opts: AppOptions = {}): Promise
     const { w, h } = platform.screenSize();
     // 屏幕尺寸变了但没收到 resize 事件（横竖屏切换、开发台缩放时偶尔漏发）：自己补一次
     if (w !== lastSize.w || h !== lastSize.h) { lastSize.w = w; lastSize.h = h; resize(); }
-    renderer.render(scene, cam, nightA, { w, h, dpr: platform.pixelRatio() }, { ground, paper, paperAlpha: THEME === "aged" ? 1 : undefined, drawDecals, drawOverlay, drawBackdrop });
+    renderer.render(scene, cam, nightA, { w, h, dpr: platform.pixelRatio() }, { ground, paper, paperAlpha: THEME === "aged" ? 1 : undefined, drawDecals, drawLighting, drawOverlay, drawBackdrop });
+    vignette.draw(ctx, w, h, nightA);
     if (toastT > 0) toastT -= dt;
     // 背景音乐：开局后按昼夜切换（浏览器要等第一次点击才能出声，“开荒 / 继续”那一下就是）；寨破时停
     if (started && g.phase !== "defeat") audio.music(g.phase === "night" ? "night" : "day");
